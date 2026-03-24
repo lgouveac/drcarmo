@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dr. Carmo - Gravador de Consultas</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: #f0f4f8;
+            color: #2d3748;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .container {
+            background: #fff;
+            border-radius: 16px;
+            padding: 40px 32px;
+            max-width: 420px;
+            width: 90%;
+            box-shadow: 0 4px 24px rgba(0,0,0,0.08);
+            text-align: center;
+        }
+
+        h1 {
+            font-size: 1.4rem;
+            color: #1a365d;
+            margin-bottom: 4px;
+        }
+
+        .subtitle {
+            font-size: 0.85rem;
+            color: #718096;
+            margin-bottom: 32px;
+        }
+
+        .record-btn {
+            width: 140px;
+            height: 140px;
+            border-radius: 50%;
+            border: none;
+            cursor: pointer;
+            font-size: 1.1rem;
+            font-weight: 600;
+            color: #fff;
+            transition: all 0.3s;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            margin: 8px 0 24px;
+        }
+
+        .record-btn.idle {
+            background: #e53e3e;
+            box-shadow: 0 4px 16px rgba(229,62,62,0.3);
+        }
+
+        .record-btn.idle:hover {
+            background: #c53030;
+            transform: scale(1.05);
+        }
+
+        .record-btn.recording {
+            background: #c53030;
+            animation: pulse 1.5s ease-in-out infinite;
+        }
+
+        @keyframes pulse {
+            0%, 100% { box-shadow: 0 0 0 0 rgba(229,62,62,0.4); }
+            50% { box-shadow: 0 0 0 20px rgba(229,62,62,0); }
+        }
+
+        .status {
+            font-size: 0.9rem;
+            min-height: 24px;
+            margin-top: 4px;
+        }
+
+        .status.recording { color: #e53e3e; font-weight: 600; }
+        .status.sending { color: #d69e2e; }
+        .status.sent { color: #38a169; font-weight: 600; }
+        .status.error { color: #e53e3e; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Dr. Carmo</h1>
+        <p class="subtitle">Gravador de Consultas Médicas</p>
+
+        <button class="record-btn idle" id="recordBtn" onclick="toggleRecording()">
+            Gravar
+        </button>
+
+        <p class="status" id="status"></p>
+    </div>
+
+    <script>
+        const WEBHOOK_URL = 'https://n8n.sof.to/webhook/0d8d2c3a-efb6-4e69-83b7-317b89c2a0a5';
+
+        let mediaRecorder = null;
+        let audioChunks = [];
+        let isRecording = false;
+
+        const btn = document.getElementById('recordBtn');
+        const statusEl = document.getElementById('status');
+
+        async function toggleRecording() {
+            if (isRecording) {
+                stopRecording();
+            } else {
+                await startRecording();
+            }
+        }
+
+        async function startRecording() {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+
+                const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+                    ? 'audio/webm;codecs=opus'
+                    : MediaRecorder.isTypeSupported('audio/webm')
+                        ? 'audio/webm'
+                        : 'audio/mp4';
+
+                mediaRecorder = new MediaRecorder(stream, { mimeType });
+                audioChunks = [];
+
+                mediaRecorder.ondataavailable = (e) => {
+                    if (e.data.size > 0) audioChunks.push(e.data);
+                };
+
+                mediaRecorder.onstop = () => {
+                    stream.getTracks().forEach(t => t.stop());
+                    const ext = mimeType.includes('webm') ? 'webm' : 'mp4';
+                    const blob = new Blob(audioChunks, { type: mimeType });
+                    sendAudio(blob, ext);
+                };
+
+                mediaRecorder.start(1000);
+                isRecording = true;
+                btn.textContent = 'Parar';
+                btn.classList.remove('idle');
+                btn.classList.add('recording');
+                setStatus('Gravando...', 'recording');
+            } catch (err) {
+                if (err.name === 'NotAllowedError') {
+                    setStatus('Permissão do microfone negada', 'error');
+                } else {
+                    setStatus('Erro ao acessar microfone', 'error');
+                }
+                console.error(err);
+            }
+        }
+
+        function stopRecording() {
+            if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+                mediaRecorder.stop();
+            }
+            isRecording = false;
+            btn.textContent = 'Gravar';
+            btn.classList.remove('recording');
+            btn.classList.add('idle');
+        }
+
+        async function sendAudio(blob, ext) {
+            setStatus('Enviando...', 'sending');
+
+            const timestamp = new Date().toISOString();
+            const filename = `consulta_${timestamp.replace(/[:.]/g, '-')}.${ext}`;
+
+            const formData = new FormData();
+            formData.append('audio', blob, filename);
+            formData.append('timestamp', timestamp);
+
+            try {
+                const response = await fetch(WEBHOOK_URL, {
+                    method: 'POST',
+                    body: formData,
+                });
+
+                if (response.ok) {
+                    setStatus('Enviado com sucesso!', 'sent');
+                } else {
+                    setStatus(`Erro no envio (${response.status})`, 'error');
+                }
+            } catch (err) {
+                setStatus('Falha ao enviar gravação', 'error');
+                console.error(err);
+            }
+        }
+
+        function setStatus(msg, cls) {
+            statusEl.textContent = msg;
+            statusEl.className = 'status ' + cls;
+        }
+    </script>
+</body>
+</html>
